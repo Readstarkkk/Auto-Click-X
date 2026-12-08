@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Auto Click-X</string>
+    <string name="accessibility_service_description">Permite executar gestos configurados pelo usuário. Durante a gravação experimental do Rec-Click, observa somente eventos de acessibilidade disponibilizados pelo aplicativo em uso; não garante capturar todos os toques.</string>
+</resources>
