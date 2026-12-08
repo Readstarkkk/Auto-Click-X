@@ -482,11 +482,8 @@ class OverlayController(
 
         val size = dp(54)
 
-        val params = overlayParams(size, size).apply {
+        val params = pointerOverlayParams(size, size).apply {
 
-            // CORREÇÃO:
-            // Se a automação já estiver ativa, o ponteiro
-            // não poderá receber toques.
             if (engine.isRunning()) {
                 flags = flags or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -626,11 +623,8 @@ class OverlayController(
 
         val offset = (config.id - 1).coerceAtLeast(0)
 
-        val params = overlayParams(size, size).apply {
+        val params = pointerOverlayParams(size, size).apply {
 
-            // CORREÇÃO:
-            // Novos ponteiros também ficam protegidos
-            // quando são adicionados durante a execução.
             if (engine.isRunning()) {
                 flags = flags or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -736,7 +730,8 @@ class OverlayController(
 
                 MotionEvent.ACTION_UP -> {
 
-                    if (!dragging) {
+                    // Não abre configurações durante a automação.
+                    if (!dragging && !engine.isRunning()) {
 
                         if (id == -1) {
                             showSingleConfig()
@@ -775,7 +770,7 @@ class OverlayController(
     }
 
     // =========================================================
-    // CORREÇÃO PRINCIPAL: BLOQUEIO DE TOQUE NOS PONTEIROS
+    // BLOQUEIO DE TOQUE NOS PONTEIROS
     // =========================================================
 
     fun updatePlayState(running: Boolean) {
@@ -784,8 +779,6 @@ class OverlayController(
 
         playButton?.text = if (running) "⏸" else "▶"
 
-        // Enquanto a automação estiver ativa,
-        // os ponteiros deixam de receber toques.
         setPointerTouchEnabled(!running)
     }
 
@@ -801,12 +794,10 @@ class OverlayController(
 
             params.flags = if (enabled) {
 
-                // Remove o bloqueio quando a automação pausa.
                 params.flags and touchFlag.inv()
 
             } else {
 
-                // Impede que o ponteiro capture os toques.
                 params.flags or touchFlag
             }
 
@@ -1566,6 +1557,25 @@ class OverlayController(
     // PARÂMETROS DAS JANELAS
     // =========================================================
 
+    // Usado exclusivamente pelos ponteiros de automação.
+    // A janela pertence ao AccessibilityService.
+    private fun pointerOverlayParams(
+        width: Int,
+        height: Int
+    ): WindowManager.LayoutParams {
+
+        return WindowManager.LayoutParams(
+            width,
+            height,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+    }
+
+    // Usado pelas barras, botões e janelas normais.
     private fun overlayParams(
         width: Int,
         height: Int,
