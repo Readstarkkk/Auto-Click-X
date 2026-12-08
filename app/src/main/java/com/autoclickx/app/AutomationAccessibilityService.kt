@@ -1,3 +1,4 @@
+
 package com.autoclickx.app
 
 import android.accessibilityservice.AccessibilityService
@@ -7,6 +8,7 @@ import android.os.Build
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
+import kotlin.math.sign
 
 class AutomationAccessibilityService : AccessibilityService() {
 
@@ -21,6 +23,12 @@ class AutomationAccessibilityService : AccessibilityService() {
         private const val LOG_TAG = "REC_CLICK"
     }
 
+    private data class ScrollSnapshot(
+        val x: Int,
+        val y: Int,
+        val firstVisibleIndex: Int
+    )
+
     private lateinit var engine: AutomationEngine
     private lateinit var overlays: OverlayController
 
@@ -29,6 +37,10 @@ class AutomationAccessibilityService : AccessibilityService() {
     private var lastEventTime = 0L
 
     private val capturedActions = mutableListOf<RecordingAction>()
+
+    // Guarda a posição anterior de cada área rolável.
+    private val lastScrollSnapshots =
+        mutableMapOf<String, ScrollSnapshot>()
 
     private val recordingHandler by lazy {
         android.os.Handler(mainLooper)
@@ -79,7 +91,8 @@ class AutomationAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!recording || event == null) return
 
-        val eventPackage = event.packageName?.toString() ?: "desconhecido"
+        val eventPackage =
+            event.packageName?.toString() ?: "desconhecido"
 
         if (eventPackage == packageName) return
 
@@ -103,7 +116,7 @@ class AutomationAccessibilityService : AccessibilityService() {
         if (node == null) {
             Log.d(
                 LOG_TAG,
-                "EVENTO IGNORADO: event.source é null. Tipo=$eventType, pacote=$eventPackage"
+                "EVENTO IGNORADO: event.source é null. Tipo=$eventType"
             )
             return
         }
@@ -113,10 +126,7 @@ class AutomationAccessibilityService : AccessibilityService() {
             node.getBoundsInScreen(bounds)
 
             if (bounds.width() <= 0 || bounds.height() <= 0) {
-                Log.d(
-                    LOG_TAG,
-                    "EVENTO IGNORADO: elemento sem dimensões válidas."
-                )
+                Log.d(LOG_TAG, "Elemento sem dimensões válidas.")
                 return
             }
 
@@ -149,9 +159,9 @@ class AutomationAccessibilityService : AccessibilityService() {
                 AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                     capturedActions.add(
                         RecordingAction(
-                            PointerType.CLICK,
-                            x,
-                            y,
+                            type = PointerType.CLICK,
+                            x1 = x,
+                            y1 = y,
                             delayMs = delay,
                             durationMs = 60L
                         )
@@ -161,9 +171,9 @@ class AutomationAccessibilityService : AccessibilityService() {
                 AccessibilityEvent.TYPE_VIEW_LONG_CLICKED -> {
                     capturedActions.add(
                         RecordingAction(
-                            PointerType.PRESS,
-                            x,
-                            y,
+                            type = PointerType.PRESS,
+                            x1 = x,
+                            y1 = y,
                             delayMs = delay,
                             durationMs = 700L
                         )
@@ -171,70 +181,145 @@ class AutomationAccessibilityService : AccessibilityService() {
                 }
 
                 AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                    var dx = 0f
-                    var dy = 0f
 
-                    if (Build.VERSION.SDK_INT >= 28) {
-                        dx = event.scrollDeltaX.toFloat()
-                        dy = event.scrollDeltaY.toFloat()
+                    // Identifica a área rolável.
+                    val viewIdentity = try {
+                        node.viewIdResourceName
+                            ?: node.className?.toString()
+                            ?: "unknown"
+                    } catch (_: Exception) {
+                        node.className?.toString() ?: "unknown"
                     }
 
-                    val distanceX =
-                        (bounds.width() * 0.25f).coerceAtLeast(60f)
+                    val scrollKey =
+                        "${event.packageName}|${event.windowId}|$viewIdentity"
 
-                    val distanceY =
-                        (bounds.height() * 0.25f).coerceAtLeast(60f)
+                    val previous = lastScrollSnapshots[scrollKey]
 
-                    val endX = (
-                        centerX -
-                            if (dx == 0f) {
-                                0f
-                            } else {
-                                kotlin.math.sign(dx) * distanceX
-                            }
-                        )
-                        .coerceIn(0f, screenWidth.toFloat()) / screenWidth
+                    val currentScrollX = event.scrollX
+                    val currentScrollY = event.scrollY
 
-                    val endY = (
-                        centerY -
-                            if (dy == 0f) {
-                                distanceY
-                            } else {
-                                kotlin.math.sign(dy) * distanceY
-                            }
-                        )
-                        .coerceIn(0f, screenHeight.toFloat()) / screenHeight
-
-                    capturedActions.add(
-                        RecordingAction(
-                            PointerType.SWIPE,
-                            x,
-                            y,
-                            endX,
-                            endY,
-                            delayMs = delay,
-                            durationMs = 450L
-                        )
+                    // Salva a posição atual para comparar com o próximo evento.
+                    lastScrollSnapshots[scrollKey] = ScrollSnapshot(
+                        x = currentScrollX,
+                        y = currentScrollY,
+                        firstVisibleIndex = event.fromIndex
                     )
+
+                    var dx = 0
+                    var dy = 0
+
+                    // Primeira opção: diferença informada pelo Android.
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        dx = event.scrollDeltaX
+                        dy = event.scrollDeltaY
+                    }
+
+                    // Segunda opção: diferença da posição de rolagem.
+                    if (previous != null) {
+                        if (dx == 0) {
+                            dx = currentScrollX - previous.x
+                        }
+
+                        if (dy == 0) {
+                            dy = currentScrollY - previous.y
+                        }
+                    }
+
+                    // Terceira opção: mudança do primeiro item visível.
+                    if (
+                        dy == 0 &&
+                        previous != null &&
+                        event.fromIndex >= 0 &&
+                        previous.firstVisibleIndex >= 0
+                    ) {
+                        dy =
+                            event.fromIndex - previous.firstVisibleIndex
+                    }
+
+                    Log.d(
+                        LOG_TAG,
+                        "DIREÇÃO DO DESLIZE: dx=$dx, dy=$dy, " +
+                            "scrollX=$currentScrollX, scrollY=$currentScrollY"
+                    )
+
+                    // Sem dados de direção, não inventa um movimento para cima.
+                    if (dx == 0 && dy == 0) {
+                        Log.w(
+                            LOG_TAG,
+                            "DESLIZE NÃO REGISTRADO: Android não informou direção."
+                        )
+                    } else {
+                        val distanceX =
+                            (bounds.width() * 0.25f).coerceAtLeast(60f)
+
+                        val distanceY =
+                            (bounds.height() * 0.25f).coerceAtLeast(60f)
+
+                        /*
+                         * O deslocamento da rolagem é oposto ao movimento
+                         * do dedo: scroll positivo resulta em dedo para cima
+                         * ou para a esquerda.
+                         */
+                        val endX = (
+                            centerX -
+                                if (dx == 0) {
+                                    0f
+                                } else {
+                                    sign(dx.toFloat()) * distanceX
+                                }
+                            ).coerceIn(
+                                0f,
+                                screenWidth.toFloat()
+                            ) / screenWidth
+
+                        val endY = (
+                            centerY -
+                                if (dy == 0) {
+                                    0f
+                                } else {
+                                    sign(dy.toFloat()) * distanceY
+                                }
+                            ).coerceIn(
+                                0f,
+                                screenHeight.toFloat()
+                            ) / screenHeight
+
+                        capturedActions.add(
+                            RecordingAction(
+                                type = PointerType.SWIPE,
+                                x1 = x,
+                                y1 = y,
+                                x2 = endX,
+                                y2 = endY,
+                                delayMs = delay,
+                                durationMs = 450L
+                            )
+                        )
+
+                        Log.d(
+                            LOG_TAG,
+                            "DESLIZE REGISTRADO: " +
+                                "início=($x,$y), fim=($endX,$endY)"
+                        )
+                    }
                 }
             }
 
             Log.d(
                 LOG_TAG,
-                "AÇÃO CAPTURADA: tipo=$eventType, total=${capturedActions.size}"
+                "AÇÃO PROCESSADA: total=${capturedActions.size}"
             )
 
         } catch (e: Exception) {
-            Log.e(
-                LOG_TAG,
-                "ERRO AO CAPTURAR EVENTO",
-                e
-            )
+            Log.e(LOG_TAG, "ERRO AO CAPTURAR EVENTO", e)
         }
 
-        overlays.updateRecordingCounter(
-            System.currentTimeMillis() - recordingStartTime
-        )
+        if (::overlays.isInitialized) {
+            overlays.updateRecordingCounter(
+                System.currentTimeMillis() - recordingStartTime
+            )
+        }
     }
 
     override fun onInterrupt() {
@@ -253,6 +338,7 @@ class AutomationAccessibilityService : AccessibilityService() {
 
         recording = false
         recordingHandler.removeCallbacks(recordingTicker)
+        lastScrollSnapshots.clear()
 
         if (::engine.isInitialized) {
             engine.stop()
@@ -320,11 +406,7 @@ class AutomationAccessibilityService : AccessibilityService() {
         )
 
         capturedActions.clear()
-
-        Log.d(
-            LOG_TAG,
-            "LISTA LIMPA. Total atual=${capturedActions.size}"
-        )
+        lastScrollSnapshots.clear()
 
         recording = true
         recordingStartTime = System.currentTimeMillis()
@@ -488,7 +570,6 @@ class AutomationAccessibilityService : AccessibilityService() {
         }
 
         recording = false
-
         recordingHandler.removeCallbacks(recordingTicker)
 
         if (message != null) {
