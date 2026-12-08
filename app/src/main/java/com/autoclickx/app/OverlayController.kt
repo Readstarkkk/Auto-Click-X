@@ -615,11 +615,23 @@ class OverlayController(
     private fun updateRecButton(recording: Boolean, counter: String? = null) {
         playButton?.text = if (recording) "⏸ ${counter ?: "REC"}" else "●"
     }
+fun updatePlayState(running: Boolean) {
+    if (activeMode == AppMode.REC_CLICK) return
 
-    fun updatePlayState(running: Boolean) {
-        if (activeMode == AppMode.REC_CLICK) return
-        playButton?.text = if (running) "⏸" else "▶"
+    playButton?.text = if (running) "⏸" else "▶"
+
+    pointerLayouts.forEach { (id, params) ->
+        val pointer = pointerViews[id] ?: return@forEach
+
+        params.flags = if (running) {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
+
+        safeUpdate(pointer, params)
     }
+}
 
     fun hideAll() {
         engine.stop()
